@@ -1,0 +1,15 @@
+{
+  "name": "isofactory",
+  "version": "0.1.0",
+  "description": "Jeu web de gestion de chaîne de production en 3D isométrique (style diorama, zéro dépendance)",
+  "type": "module",
+  "engines": {
+    "node": ">=22.6"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node --watch server.mjs",
+    "test": "node --experimental-transform-types --test tests/*.test.ts"
+  },
+  "license": "MIT"
+}

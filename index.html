@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>IsoFactory — Chaîne de Production Isométrique</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+
+      <!-- Barre supérieure d'état (préparée pour accueillir les stats des prochains jalons) -->
+      <header class="hud-topbar">
+        <div class="brand">
+          <span class="brand-cube" aria-hidden="true"></span>
+          <div class="brand-text">
+            <strong>IsoFactory</strong>
+            <span class="badge-milestone">Jalon 1 · Socle &amp; Caméra</span>
+          </div>
+        </div>
+
+        <div class="hud-pills">
+          <div class="hud-pill">
+            <span class="pill-label">Plateau</span>
+            <strong id="hud-grid-size">6×6</strong>
+          </div>
+          <div class="hud-pill">
+            <span class="pill-label">Case survolée</span>
+            <strong id="hud-coords">Hors plateau</strong>
+          </div>
+          <div class="hud-pill">
+            <span class="pill-label">Zoom</span>
+            <strong id="hud-zoom">110%</strong>
+          </div>
+          <button id="btn-center-camera" class="hud-btn" type="button" title="Recentrer la caméra (Touche C)">
+            Recentrer (C)
+          </button>
+        </div>
+      </header>
+
+      <!-- Aide de navigation discrète en bas -->
+      <footer class="hud-hint">
+        <span><kbd>Clic droit</kbd> ou <kbd>Glisser</kbd> Panoramique</span>
+        <span class="sep">•</span>
+        <span><kbd>Molette</kbd> Zoom sur curseur</span>
+        <span class="sep">•</span>
+        <span><kbd>Clic gauche</kbd> Sélectionner une case</span>
+        <span class="sep">•</span>
+        <span><kbd>C</kbd> Recentrer</span>
+      </footer>
+    </div>
+
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>
