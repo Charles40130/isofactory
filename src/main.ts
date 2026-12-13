@@ -1,19 +1,28 @@
+import type { Direction, FloatingFeedback, SaleEvent, ToolKind } from './core/types.ts';
+import { rotateDirectionCW } from './sim/entities.ts';
 import { GridWorld } from './sim/world.ts';
 import { Camera } from './render/camera.ts';
 import { IsometricRenderer } from './render/renderer.ts';
 import { InputController } from './ui/input.ts';
+import { ToolbarUI } from './ui/toolbar.ts';
 
 class IsoFactoryApp {
   private world: GridWorld;
   private camera: Camera;
   private renderer: IsometricRenderer;
   private input: InputController;
+  private toolbar: ToolbarUI;
 
-  private selectedTile: { gx: number; gy: number } | null = null;
+  private activeTool: ToolKind = 'conveyor';
+  private placementDir: Direction = 1; // 1 = Sud-Est par défaut
+  private feedbacks: FloatingFeedback[] = [];
+  private nextFeedbackId: number = 1;
+
   private lastFrameTimeMs: number = performance.now();
   private tickAccumulatorMs: number = 0;
 
-  // Éléments HUD légers (Jalon 1)
+  // Éléments HUD
+  private moneyEl: HTMLElement | null;
   private coordsEl: HTMLElement | null;
   private zoomEl: HTMLElement | null;
   private gridSizeEl: HTMLElement | null;
@@ -24,26 +33,30 @@ class IsoFactoryApp {
       throw new Error('Élément #game-canvas introuvable dans le DOM.');
     }
 
-    // Grille de départ 6x6 (3 niveaux Z prêts pour la verticalité du Jalon 3)
+    // Grille logique 6x6x3 + petite ligne de démonstration fonctionnelle dès l'ouverture
     this.world = new GridWorld(6, 6, 3);
+    this.world.seedStarterLine();
+
     this.camera = new Camera();
     this.renderer = new IsometricRenderer(canvas);
 
+    this.moneyEl = document.getElementById('hud-money');
     this.coordsEl = document.getElementById('hud-coords');
     this.zoomEl = document.getElementById('hud-zoom');
     this.gridSizeEl = document.getElementById('hud-grid-size');
 
-    // Centrage initial de la caméra sur le plateau 6x6
     this.centerCamera();
 
+    this.toolbar = new ToolbarUI({
+      onSelectTool: (tool) => this.setTool(tool),
+      onRotate: () => this.rotatePlacement(),
+    });
+    this.toolbar.sync(this.activeTool, this.placementDir);
+
     this.input = new InputController(canvas, this.camera, this.world, {
-      onTileClick: (gx, gy, button) => {
-        if (button === 0) {
-          this.selectedTile = { gx, gy };
-        } else if (button === 2) {
-          this.selectedTile = null;
-        }
-      },
+      onTileAction: (gx, gy, button) => this.handleTileAction(gx, gy, button),
+      onRotate: () => this.rotatePlacement(),
+      onSelectToolShortcut: (tool) => this.setTool(tool),
       onResetCamera: () => {
         this.camera.zoom = 1.1;
         this.centerCamera();
@@ -61,7 +74,56 @@ class IsoFactoryApp {
     });
 
     this.updateStaticHud();
+    this.updateDynamicHud();
     requestAnimationFrame((now) => this.loop(now));
+  }
+
+  private setTool(tool: ToolKind): void {
+    this.activeTool = tool;
+    this.toolbar.sync(this.activeTool, this.placementDir);
+  }
+
+  private rotatePlacement(): void {
+    this.placementDir = rotateDirectionCW(this.placementDir);
+    this.toolbar.sync(this.activeTool, this.placementDir);
+
+    // Si on survole déjà un bâtiment et qu'on n'est pas en mode gomme, pratique : l'aperçu tourne immédiatement
+  }
+
+  private handleTileAction(gx: number, gy: number, button: number): void {
+    // Clic droit court ou outil Gomme -> suppression
+    if (button === 2 || this.activeTool === 'eraser') {
+      this.world.removeEntityAt(gx, gy, 0);
+      return;
+    }
+
+    if (button === 0) {
+      this.world.placeEntity(this.activeTool, gx, gy, 0, this.placementDir);
+    }
+  }
+
+  private spawnSaleFeedbacks(sales: SaleEvent[]): void {
+    for (const sale of sales) {
+      this.feedbacks.push({
+        id: `fb_${this.nextFeedbackId++}`,
+        wx: sale.gx,
+        wy: sale.gy,
+        wz: sale.gz,
+        text: `+$${sale.amount}`,
+        color: '#34d399',
+        ageSec: 0,
+        durationSec: 0.95,
+      });
+    }
+  }
+
+  private updateFeedbacks(dtSec: number): void {
+    for (let i = this.feedbacks.length - 1; i >= 0; i--) {
+      this.feedbacks[i].ageSec += dtSec;
+      if (this.feedbacks[i].ageSec >= this.feedbacks[i].durationSec) {
+        this.feedbacks.splice(i, 1);
+      }
+    }
   }
 
   private centerCamera(): void {
@@ -76,6 +138,9 @@ class IsoFactoryApp {
   }
 
   private updateDynamicHud(): void {
+    if (this.moneyEl) {
+      this.moneyEl.textContent = `$${this.world.money}`;
+    }
     if (this.coordsEl) {
       const h = this.input.hoveredTile;
       this.coordsEl.textContent = h ? `(${h.gx}, ${h.gy}, z:0)` : 'Hors plateau';
@@ -85,28 +150,27 @@ class IsoFactoryApp {
     }
   }
 
-  /**
-   * Boucle principale :
-   * - Accumulateur à pas fixe (`tickIntervalMs = 500 ms`) pour la logique
-   * - Rendu à 60 FPS avec facteur d'interpolation `tickAlpha` in [0, 1[
-   */
   private loop(nowMs: number): void {
     const dtMs = Math.min(100, Math.max(0, nowMs - this.lastFrameTimeMs));
     this.lastFrameTimeMs = nowMs;
 
     this.tickAccumulatorMs += dtMs;
     while (this.tickAccumulatorMs >= this.world.tickIntervalMs) {
-      this.world.stepTick();
+      const sales = this.world.stepTick();
+      this.spawnSaleFeedbacks(sales);
       this.tickAccumulatorMs -= this.world.tickIntervalMs;
     }
 
+    this.updateFeedbacks(dtMs * 0.001);
     const tickAlpha = this.tickAccumulatorMs / this.world.tickIntervalMs;
 
     this.renderer.render(this.world, this.camera, {
       hoveredTile: this.input.hoveredTile,
-      selectedTile: this.selectedTile,
+      activeTool: this.activeTool,
+      placementDir: this.placementDir,
       tickAlpha,
       timeSec: nowMs * 0.001,
+      feedbacks: this.feedbacks,
     });
 
     this.updateDynamicHud();

@@ -1,7 +1,19 @@
-import { BOARD_THICKNESS_Z, computeDepth, hexToRgba, project } from '../core/iso.ts';
-import type { RenderCommand } from '../core/types.ts';
+import {
+  BOARD_THICKNESS_Z,
+  computeDepth,
+  hexToRgba,
+  lerp,
+  project,
+} from '../core/iso.ts';
+import type {
+  Direction,
+  FloatingFeedback,
+  RenderCommand,
+  ToolKind,
+} from '../core/types.ts';
 import type { GridWorld } from '../sim/world.ts';
 import type { Camera } from './camera.ts';
+import { drawCubeItem, drawEntityModel } from './entitiesView.ts';
 import {
   drawBoardDropShadow,
   drawIsoBox,
@@ -11,19 +23,21 @@ import {
 
 export interface RenderFrameState {
   hoveredTile: { gx: number; gy: number } | null;
-  selectedTile: { gx: number; gy: number } | null;
+  activeTool: ToolKind;
+  placementDir: Direction;
   /** Progression interpolée [0, 1[ entre le tick précédent et le tick suivant */
   tickAlpha: number;
-  /** Temps écoulé en secondes pour micro-animations douces (halo de survol) */
+  /** Temps écoulé en secondes pour micro-animations douces */
   timeSec: number;
+  /** Feedbacks visuels flottants (ex. +$1 au-dessus des collecteurs) */
+  feedbacks: FloatingFeedback[];
 }
 
 /**
  * Moteur de rendu Canvas 2D haute densité (devicePixelRatio).
- * Respecte strictement :
- * - Séparation Logique / Rendu
- * - Projection dimétrique 2:1
- * - Algorithme du peintre par ordre croissant de (x + y + z)
+ * - Séparation stricte Logique / Rendu
+ * - Interpolation linéaire (`lerp`) des cubes entre `prevG*` et `g*`
+ * - Algorithme du peintre par ordre croissant de `(x + y + z)`
  */
 export class IsometricRenderer {
   private canvas: HTMLCanvasElement;
@@ -42,9 +56,6 @@ export class IsometricRenderer {
     this.resize();
   }
 
-  /**
-   * Synchronise la résolution interne du `<canvas>` avec la taille CSS et `window.devicePixelRatio`.
-   */
   public resize(): { width: number; height: number } {
     this.dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
     const rect = this.canvas.getBoundingClientRect();
@@ -66,15 +77,12 @@ export class IsometricRenderer {
     return { width: this.viewportWidth, height: this.viewportHeight };
   }
 
-  /**
-   * Rendu complet d'une frame à 60 FPS.
-   */
   public render(world: GridWorld, camera: Camera, state: RenderFrameState): void {
     const ctx = this.ctx;
     const w = this.viewportWidth;
     const h = this.viewportHeight;
 
-    // 1. Nettoyage & fond d'atelier diorama (en coordonnées écran CSS * DPR)
+    // 1. Fond d'atelier diorama
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     this.drawBackground(ctx, w, h);
 
@@ -86,9 +94,13 @@ export class IsometricRenderer {
     // 3. Ombre portée globale sous la maquette
     drawBoardDropShadow(ctx, world.width, world.height, -BOARD_THICKNESS_Z);
 
-    // 4. Construction de la file de rendu triée par profondeur (Algorithme du peintre : x + y + z)
+    // 4. Repères cardinaux subtils autour du plateau
+    this.drawCardinalHints(ctx, world.width, world.height);
+
+    // 5. File de rendu triée par profondeur (Algorithme du peintre : x + y + z)
     const commands: RenderCommand[] = [];
 
+    // 5a. Dalles du plateau 6x6
     for (let gx = 0; gx < world.width; gx++) {
       for (let gy = 0; gy < world.height; gy++) {
         const isCheckerAlt = (gx + gy) % 2 === 1;
@@ -96,13 +108,7 @@ export class IsometricRenderer {
           state.hoveredTile !== null &&
           state.hoveredTile.gx === gx &&
           state.hoveredTile.gy === gy;
-        const isSelected =
-          state.selectedTile !== null &&
-          state.selectedTile.gx === gx &&
-          state.selectedTile.gy === gy;
 
-        // Tuile du plateau avec son épaisseur (socle diorama de z = -BOARD_THICKNESS_Z à z = 0)
-        // Clé de profondeur : (gx + gy + (-1)) pour être dessinée avant toute entité posée à z >= 0
         commands.push({
           depth: computeDepth(gx, gy, -1),
           layer: 0,
@@ -115,7 +121,7 @@ export class IsometricRenderer {
               world.height,
               isCheckerAlt,
               isHovered,
-              isSelected,
+              state.activeTool,
               state.timeSec
             );
           },
@@ -123,8 +129,75 @@ export class IsometricRenderer {
       }
     }
 
-    // Repères cardinaux subtils autour du plateau (N-E, S-E, S-O, N-O) pour préparer l'orientation des bâtiments
-    this.drawCardinalHints(ctx, world.width, world.height);
+    // 5b. Entités posées sur la grille (Sources, Tapis, Collecteurs)
+    for (const entity of world.entities.values()) {
+      // Les tapis sont plats (layer 1) afin que les cubes entrants/sortants passent toujours par-dessus eux ;
+      // les machines hautes (Source) utilisent leur vraie profondeur (gx + gy + gz) au layer 2.
+      const entityLayer = entity.kind === 'conveyor' ? 1 : entity.kind === 'collector' ? 1.5 : 2.5;
+      commands.push({
+        depth: computeDepth(entity.gx, entity.gy, entity.gz),
+        layer: entityLayer,
+        draw: (c) => {
+          drawEntityModel(
+            c,
+            entity.kind,
+            entity.gx,
+            entity.gy,
+            entity.gz,
+            entity.dir,
+            state.tickAlpha,
+            state.timeSec,
+            1
+          );
+        },
+      });
+    }
+
+    // 5c. Cubes en mouvement interpolés linéairement (lerp) à 60 FPS
+    // Utilisation d'un léger lissage smoothstep optionnel ou lerp pur comme demandé : `lerp` pur !
+    for (const item of world.items.values()) {
+      const wx = lerp(item.prevGx, item.gx, state.tickAlpha);
+      const wy = lerp(item.prevGy, item.gy, state.tickAlpha);
+      const wz = lerp(item.prevGz, item.gz, state.tickAlpha);
+
+      // Animation douce d'éjection quand le cube sort d'une Source
+      const scaleFactor = item.spawnedThisTick
+        ? Math.min(1, 0.45 + state.tickAlpha * 0.85)
+        : 1;
+
+      commands.push({
+        depth: computeDepth(wx, wy, wz),
+        layer: 2,
+        draw: (c) => {
+          drawCubeItem(c, item, wx, wy, wz, scaleFactor);
+        },
+      });
+    }
+
+    // 5d. Aperçu fantôme (Ghost) du bâtiment sélectionné sous le curseur souris
+    if (state.hoveredTile && world.isInside(state.hoveredTile.gx, state.hoveredTile.gy, 0)) {
+      const { gx, gy } = state.hoveredTile;
+      if (state.activeTool !== 'eraser') {
+        const toolKind = state.activeTool;
+        commands.push({
+          depth: computeDepth(gx, gy, 0),
+          layer: 3,
+          draw: (c) => {
+            drawEntityModel(
+              c,
+              toolKind,
+              gx,
+              gy,
+              0,
+              state.placementDir,
+              state.tickAlpha,
+              state.timeSec,
+              0.58
+            );
+          },
+        });
+      }
+    }
 
     // Tri croissant strict sur `depth = x + y + z`, puis `layer`
     commands.sort((a, b) => a.depth - b.depth || a.layer - b.layer);
@@ -133,17 +206,48 @@ export class IsometricRenderer {
       commands[i].draw(ctx);
     }
 
-    // 5. Curseur volumétrique de survol à z = 0 (dessiné par-dessus sa tuile)
+    // 6. Réticule de survol (ambre en mode pose, rouge corail en mode gomme)
     if (state.hoveredTile && world.isInside(state.hoveredTile.gx, state.hoveredTile.gy, 0)) {
-      this.drawHoverReticle(ctx, state.hoveredTile.gx, state.hoveredTile.gy, state.timeSec);
+      this.drawHoverReticle(
+        ctx,
+        state.hoveredTile.gx,
+        state.hoveredTile.gy,
+        state.activeTool === 'eraser',
+        state.timeSec
+      );
+    }
+
+    // 7. Feedbacks flottants (+$1) au-dessus des Collecteurs
+    for (const fb of state.feedbacks) {
+      this.drawFloatingFeedback(ctx, fb);
     }
 
     ctx.restore();
   }
 
-  /**
-   * Fond dégradé radial moderne mettant en valeur les teintes claires/contrastées de la maquette.
-   */
+  private drawFloatingFeedback(ctx: CanvasRenderingContext2D, fb: FloatingFeedback): void {
+    const t = Math.min(1, fb.ageSec / fb.durationSec);
+    const alpha = 1 - Math.pow(t, 1.6);
+    const riseZ = fb.wz + 0.55 + t * 0.95;
+    const pos = project(fb.wx + 0.5, fb.wy + 0.5, riseZ);
+
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, alpha);
+    ctx.font = '800 15px Inter, system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // Contour sombre pour lisibilité parfaite sur fond clair ou foncé
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.lineJoin = 'round';
+    ctx.strokeText(fb.text, pos.x, pos.y);
+
+    ctx.fillStyle = fb.color;
+    ctx.fillText(fb.text, pos.x, pos.y);
+    ctx.restore();
+  }
+
   private drawBackground(ctx: CanvasRenderingContext2D, width: number, height: number): void {
     const grad = ctx.createRadialGradient(
       width * 0.5,
@@ -159,7 +263,6 @@ export class IsometricRenderer {
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, width, height);
 
-    // Trame de points subtile style plan d'architecte
     const step = 32;
     ctx.fillStyle = 'rgba(148, 163, 184, 0.07)';
     for (let x = 16; x < width; x += step) {
@@ -169,9 +272,6 @@ export class IsometricRenderer {
     }
   }
 
-  /**
-   * Dessine une case du plateau `6x6` avec épaisseur de socle stratifié (couche terre/béton + dalle industrielle).
-   */
   private drawDioramaFoundationTile(
     ctx: CanvasRenderingContext2D,
     gx: number,
@@ -180,14 +280,13 @@ export class IsometricRenderer {
     gridH: number,
     isAlt: boolean,
     isHovered: boolean,
-    isSelected: boolean,
+    activeTool: ToolKind,
     timeSec: number
   ): void {
     const zTop = 0;
     const zMid = -0.16;
     const zBot = -BOARD_THICKNESS_Z;
 
-    // Couche inférieure du socle (béton sombre architectural, visible sur les bords Sud-Ouest et Sud-Est)
     const isSouthWestEdge = gy === gridH - 1;
     const isSouthEastEdge = gx === gridW - 1;
 
@@ -202,14 +301,14 @@ export class IsometricRenderer {
       });
     }
 
-    // Dalle supérieure de la case (damier doux maquette : ardoise claire / perle industrielle)
     let topColor = isAlt ? '#d8e1ec' : '#e6edf6';
-    if (isSelected) {
-      topColor = '#bae6fd';
-    }
     if (isHovered) {
       const pulse = 0.5 + 0.5 * Math.sin(timeSec * 5);
-      topColor = pulse > 0.5 ? '#fef3c7' : '#fde68a';
+      if (activeTool === 'eraser') {
+        topColor = pulse > 0.5 ? '#fecaca' : '#fca5a5';
+      } else {
+        topColor = pulse > 0.5 ? '#fef3c7' : '#fde68a';
+      }
     }
 
     drawIsoBox(ctx, gx, gy, zMid, gx + 1, gy + 1, zTop, {
@@ -221,7 +320,6 @@ export class IsometricRenderer {
       lineWidth: 0.85,
     });
 
-    // Détail maquette : léger chanfrein intérieur sur la dalle
     const inset = 0.08;
     drawIsoTileQuad(
       ctx,
@@ -231,41 +329,42 @@ export class IsometricRenderer {
       gy + 1 - inset,
       zTop,
       'rgba(255, 255, 255, 0.12)',
-      isHovered ? 'rgba(245, 158, 11, 0.65)' : 'rgba(100, 116, 139, 0.22)',
+      isHovered
+        ? activeTool === 'eraser'
+          ? 'rgba(239, 68, 68, 0.65)'
+          : 'rgba(245, 158, 11, 0.65)'
+        : 'rgba(100, 116, 139, 0.22)',
       0.75
     );
   }
 
-  /**
-   * Dessine un réticule isométrique lumineux flottant légèrement au-dessus de la case survolée.
-   */
   private drawHoverReticle(
     ctx: CanvasRenderingContext2D,
     gx: number,
     gy: number,
+    isEraser: boolean,
     timeSec: number
   ): void {
-    const hoverFloatZ = 0.03 + Math.sin(timeSec * 4.5) * 0.015;
+    const hoverFloatZ = 0.025 + Math.sin(timeSec * 4.5) * 0.012;
     const pulseAlpha = 0.72 + Math.sin(timeSec * 4.5) * 0.18;
 
-    // Halo ambré/cyan contrasté sur les bords de la tuile
     const p0 = project(gx, gy, hoverFloatZ);
     const p1 = project(gx + 1, gy, hoverFloatZ);
     const p2 = project(gx + 1, gy + 1, hoverFloatZ);
     const p3 = project(gx, gy + 1, hoverFloatZ);
 
+    const fillHex = isEraser ? '#ef4444' : '#f59e0b';
+    const strokeHex = isEraser ? '#f87171' : '#fbbf24';
+
     fillAndStrokePolygon(
       ctx,
       [p0, p1, p2, p3],
-      hexToRgba('#f59e0b', 0.14),
-      hexToRgba('#fbbf24', pulseAlpha),
+      hexToRgba(fillHex, 0.13),
+      hexToRgba(strokeHex, pulseAlpha),
       2.2
     );
   }
 
-  /**
-   * Affiche de discrets repères d'axes autour du plateau pour faciliter la lecture spatiale.
-   */
   private drawCardinalHints(
     ctx: CanvasRenderingContext2D,
     gridW: number,
@@ -282,10 +381,10 @@ export class IsometricRenderer {
     const sw = project(gridW * 0.5, gridH + 0.75, -0.2);
     const nw = project(-0.55, gridH * 0.5, 0);
 
-    ctx.fillText('N-E', ne.x, ne.y);
-    ctx.fillText('S-E', se.x, se.y);
-    ctx.fillText('S-O', sw.x, sw.y);
-    ctx.fillText('N-O', nw.x, nw.y);
+    ctx.fillText('0 · N-E', ne.x, ne.y);
+    ctx.fillText('1 · S-E', se.x, se.y);
+    ctx.fillText('2 · S-O', sw.x, sw.y);
+    ctx.fillText('3 · N-O', nw.x, nw.y);
     ctx.restore();
   }
 }
