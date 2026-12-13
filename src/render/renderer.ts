@@ -11,9 +11,14 @@ import type {
   RenderCommand,
   ToolKind,
 } from '../core/types.ts';
+import { stepInDirection } from '../sim/entities.ts';
 import type { GridWorld } from '../sim/world.ts';
 import type { Camera } from './camera.ts';
-import { drawCubeItem, drawEntityModel } from './entitiesView.ts';
+import {
+  type ConveyorConnections,
+  drawCubeItem,
+  drawEntityModel,
+} from './entitiesView.ts';
 import {
   drawBoardDropShadow,
   drawIsoBox,
@@ -35,9 +40,12 @@ export interface RenderFrameState {
 
 /**
  * Moteur de rendu Canvas 2D haute densité (devicePixelRatio).
- * - Séparation stricte Logique / Rendu
- * - Interpolation linéaire (`lerp`) des cubes entre `prevG*` et `g*`
- * - Algorithme du peintre par ordre croissant de `(x + y + z)`
+ *
+ * Hiérarchie de profondeur sans saut d'occlusion :
+ * Pour chaque niveau vertical `z`, un tapis ou la dalle d'un collecteur constituent le **plancher** de cet étage
+ * (`zFloor = z`), tandis que les cubes et les machines hautes (Distributeurs) résident dans le **volume** de cet étage.
+ * En séparant par étage `z` le plancher (tapis/collecteurs) des volumes (cubes + machines hautes triés entre eux
+ * par `wx + wy + wz`), un cube glissant d'un tapis `(x, y)` vers `(x+1, y)` ne passe plus jamais sous le tapis suivant !
  */
 export class IsometricRenderer {
   private canvas: HTMLCanvasElement;
@@ -77,6 +85,61 @@ export class IsometricRenderer {
     return { width: this.viewportWidth, height: this.viewportHeight };
   }
 
+  /**
+   * Calcule les jonctions d'un tapis en `(gx, gy, gz)` avec ses 4 voisins cardinaux
+   * afin de relier les bandes roulantes et ouvrir les rails dans les virages.
+   */
+  private getConveyorConnections(
+    world: GridWorld,
+    gx: number,
+    gy: number,
+    gz: number,
+    dir: Direction
+  ): ConveyorConnections {
+    // Sortie avant (dans la direction `dir`)
+    const frontPos = stepInDirection(gx, gy, dir);
+    const frontEnt = world.getEntityAt(frontPos.gx, frontPos.gy, gz);
+    const hasFrontOutput =
+      frontEnt !== null &&
+      (frontEnt.kind === 'conveyor' || frontEnt.kind === 'collector');
+
+    // Entrée arrière (voisin situé dans la direction opposée `(dir + 2) % 4` qui pointe vers `dir`)
+    const backDir = ((dir + 2) % 4) as Direction;
+    const backPos = stepInDirection(gx, gy, backDir);
+    const backEnt = world.getEntityAt(backPos.gx, backPos.gy, gz);
+    const hasBackInput =
+      backEnt !== null &&
+      (backEnt.kind === 'conveyor' || backEnt.kind === 'source') &&
+      backEnt.dir === dir;
+
+    // Flanc gauche : situé en `(dir + 3) % 4`, doit pointer vers `(dir + 1) % 4` pour entrer chez nous
+    const leftSideDir = ((dir + 3) % 4) as Direction;
+    const intoFromLeftDir = ((dir + 1) % 4) as Direction;
+    const leftPos = stepInDirection(gx, gy, leftSideDir);
+    const leftEnt = world.getEntityAt(leftPos.gx, leftPos.gy, gz);
+    const hasLeftInput =
+      leftEnt !== null &&
+      (leftEnt.kind === 'conveyor' || leftEnt.kind === 'source') &&
+      leftEnt.dir === intoFromLeftDir;
+
+    // Flanc droit : situé en `(dir + 1) % 4`, doit pointer vers `(dir + 3) % 4` pour entrer chez nous
+    const rightSideDir = ((dir + 1) % 4) as Direction;
+    const intoFromRightDir = ((dir + 3) % 4) as Direction;
+    const rightPos = stepInDirection(gx, gy, rightSideDir);
+    const rightEnt = world.getEntityAt(rightPos.gx, rightPos.gy, gz);
+    const hasRightInput =
+      rightEnt !== null &&
+      (rightEnt.kind === 'conveyor' || rightEnt.kind === 'source') &&
+      rightEnt.dir === intoFromRightDir;
+
+    return {
+      hasBackInput,
+      hasFrontOutput,
+      hasLeftInput,
+      hasRightInput,
+    };
+  }
+
   public render(world: GridWorld, camera: Camera, state: RenderFrameState): void {
     const ctx = this.ctx;
     const w = this.viewportWidth;
@@ -91,16 +154,12 @@ export class IsometricRenderer {
     ctx.translate(camera.offsetX, camera.offsetY);
     ctx.scale(camera.zoom, camera.zoom);
 
-    // 3. Ombre portée globale sous la maquette
+    // 3. Ombre portée globale sous la maquette + repères cardinaux
     drawBoardDropShadow(ctx, world.width, world.height, -BOARD_THICKNESS_Z);
-
-    // 4. Repères cardinaux subtils autour du plateau
     this.drawCardinalHints(ctx, world.width, world.height);
 
-    // 5. File de rendu triée par profondeur (Algorithme du peintre : x + y + z)
-    const commands: RenderCommand[] = [];
-
-    // 5a. Dalles du plateau 6x6
+    // 4. Passe de fondation : Dalles du plateau 6x6 triées par (gx + gy)
+    const tileCommands: RenderCommand[] = [];
     for (let gx = 0; gx < world.width; gx++) {
       for (let gy = 0; gy < world.height; gy++) {
         const isCheckerAlt = (gx + gy) % 2 === 1;
@@ -109,8 +168,8 @@ export class IsometricRenderer {
           state.hoveredTile.gx === gx &&
           state.hoveredTile.gy === gy;
 
-        commands.push({
-          depth: computeDepth(gx, gy, -1),
+        tileCommands.push({
+          depth: computeDepth(gx, gy, 0),
           layer: 0,
           draw: (c) => {
             this.drawDioramaFoundationTile(
@@ -128,60 +187,128 @@ export class IsometricRenderer {
         });
       }
     }
-
-    // 5b. Entités posées sur la grille (Sources, Tapis, Collecteurs)
-    for (const entity of world.entities.values()) {
-      // Les tapis sont plats (layer 1) afin que les cubes entrants/sortants passent toujours par-dessus eux ;
-      // les machines hautes (Source) utilisent leur vraie profondeur (gx + gy + gz) au layer 2.
-      const entityLayer = entity.kind === 'conveyor' ? 1 : entity.kind === 'collector' ? 1.5 : 2.5;
-      commands.push({
-        depth: computeDepth(entity.gx, entity.gy, entity.gz),
-        layer: entityLayer,
-        draw: (c) => {
-          drawEntityModel(
-            c,
-            entity.kind,
-            entity.gx,
-            entity.gy,
-            entity.gz,
-            entity.dir,
-            state.tickAlpha,
-            state.timeSec,
-            1
-          );
-        },
-      });
+    tileCommands.sort((a, b) => a.depth - b.depth);
+    for (let i = 0; i < tileCommands.length; i++) {
+      tileCommands[i].draw(ctx);
     }
 
-    // 5c. Cubes en mouvement interpolés linéairement (lerp) à 60 FPS
-    // Utilisation d'un léger lissage smoothstep optionnel ou lerp pur comme demandé : `lerp` pur !
-    for (const item of world.items.values()) {
-      const wx = lerp(item.prevGx, item.gx, state.tickAlpha);
-      const wy = lerp(item.prevGy, item.gy, state.tickAlpha);
-      const wz = lerp(item.prevGz, item.gz, state.tickAlpha);
+    // 5. Rendu structuré par étage Z (0 .. maxLevels - 1) :
+    //    À chaque étage `gz` :
+    //      a) Les entités "plancher" de l'étage (Tapis roulants & Collecteurs) triées par (gx + gy + gz)
+    //      b) Les volumes 3D de l'étage (Cubes en transit + Machines hautes + Fantôme) triés par (wx + wy + wz)
+    //    Ainsi :
+    //      - Un cube à l'étage `gz` glisse TOUJOURS par-dessus tous les tapis jointifs de l'étage `gz` (zéro clipping/téléportation !)
+    //      - Un futur pont à `gz = 1` sera dessiné APRÈS tous les cubes de `gz = 0`, passant proprement au-dessus d'eux !
+    for (let level = 0; level < world.maxLevels; level++) {
+      const floorCommands: RenderCommand[] = [];
+      const volumeCommands: RenderCommand[] = [];
 
-      // Animation douce d'éjection quand le cube sort d'une Source
-      const scaleFactor = item.spawnedThisTick
-        ? Math.min(1, 0.45 + state.tickAlpha * 0.85)
-        : 1;
+      // Entités posées à cet étage
+      for (const entity of world.entities.values()) {
+        if (entity.gz !== level) continue;
 
-      commands.push({
-        depth: computeDepth(wx, wy, wz),
-        layer: 2,
-        draw: (c) => {
-          drawCubeItem(c, item, wx, wy, wz, scaleFactor);
-        },
-      });
-    }
+        if (entity.kind === 'conveyor' || entity.kind === 'collector') {
+          const conn =
+            entity.kind === 'conveyor'
+              ? this.getConveyorConnections(world, entity.gx, entity.gy, entity.gz, entity.dir)
+              : undefined;
 
-    // 5d. Aperçu fantôme (Ghost) du bâtiment sélectionné sous le curseur souris
-    if (state.hoveredTile && world.isInside(state.hoveredTile.gx, state.hoveredTile.gy, 0)) {
-      const { gx, gy } = state.hoveredTile;
-      if (state.activeTool !== 'eraser') {
+          floorCommands.push({
+            depth: computeDepth(entity.gx + 0.5, entity.gy + 0.5, entity.gz),
+            layer: 0,
+            draw: (c) => {
+              drawEntityModel(
+                c,
+                entity.kind,
+                entity.gx,
+                entity.gy,
+                entity.gz,
+                entity.dir,
+                state.tickAlpha,
+                state.timeSec,
+                1,
+                conn
+              );
+            },
+          });
+        } else {
+          // Machine haute (ex. Distributeur, et au Jalon 3 Peintre / Presse) :
+          // profondeur évaluée au centre de l'empreinte au sol `(gx + 0.5, gy + 0.5, gz)`
+          volumeCommands.push({
+            depth: computeDepth(entity.gx + 0.5, entity.gy + 0.5, entity.gz),
+            layer: 1,
+            draw: (c) => {
+              drawEntityModel(
+                c,
+                entity.kind,
+                entity.gx,
+                entity.gy,
+                entity.gz,
+                entity.dir,
+                state.tickAlpha,
+                state.timeSec,
+                1
+              );
+            },
+          });
+        }
+      }
+
+      // Cubes évoluant à cet étage, interpolés linéairement (`lerp`) entre `prevG*` et `g*`
+      for (const item of world.items.values()) {
+        const wz = lerp(item.prevGz, item.gz, state.tickAlpha);
+        if (Math.round(wz) !== level) continue;
+
+        const wx = lerp(item.prevGx, item.gx, state.tickAlpha);
+        const wy = lerp(item.prevGy, item.gy, state.tickAlpha);
+
+        // Si le cube vient d'être éjecté d'un Distributeur ce tick, il monte en échelle sur les 25 premiers %
+        // (pendant qu'il est encore à l'intérieur de l'arche de la Source) puis conserve exactement 1.0 :
+        // sa vitesse de translation reste ainsi 100 % identique à celle du tapis suivant (aucune cassure de vitesse !)
+        let scaleFactor = item.spawnedThisTick
+          ? Math.min(1, 0.72 + state.tickAlpha * 1.12)
+          : 1;
+        let sinkOffsetZ = 0;
+
+        // Si le cube entre dans un Collecteur, il glisse à vitesse constante jusqu'au puits,
+        // puis plonge et rétrécit doucement dans la trémie sur les derniers 28 % du tick
+        const targetEntity = world.getEntityAt(item.gx, item.gy, item.gz);
+        if (targetEntity && targetEntity.kind === 'collector' && state.tickAlpha > 0.72) {
+          const absorbT = (state.tickAlpha - 0.72) / 0.28;
+          scaleFactor = 1 - absorbT * 0.65;
+          sinkOffsetZ = absorbT * 0.14;
+        }
+
+        // Si le cube sort d'une Source (ex. vers le Nord-Est ou Nord-Ouest, derrière la Source en profondeur),
+        // dès qu'il franchit la bouche (`tickAlpha > 0.28`) il est hors du corps principal et ne doit pas être masqué
+        // de façon abrupte ; en dessous de 0.28, la profondeur naturelle `(wx + wy + wz)` le laisse sous le capot !
+        volumeCommands.push({
+          depth: computeDepth(wx + 0.5, wy + 0.5, wz),
+          layer: 1,
+          draw: (c) => {
+            drawCubeItem(c, item, wx, wy, wz, scaleFactor, sinkOffsetZ);
+          },
+        });
+      }
+
+      // Aperçu fantôme (Ghost) à l'étage 0
+      if (
+        level === 0 &&
+        state.hoveredTile &&
+        world.isInside(state.hoveredTile.gx, state.hoveredTile.gy, 0) &&
+        state.activeTool !== 'eraser'
+      ) {
+        const { gx, gy } = state.hoveredTile;
         const toolKind = state.activeTool;
-        commands.push({
-          depth: computeDepth(gx, gy, 0),
-          layer: 3,
+        const isFloorGhost = toolKind === 'conveyor' || toolKind === 'collector';
+        const conn =
+          toolKind === 'conveyor'
+            ? this.getConveyorConnections(world, gx, gy, 0, state.placementDir)
+            : undefined;
+
+        const ghostCmd: RenderCommand = {
+          depth: computeDepth(gx + 0.5, gy + 0.5, 0),
+          layer: 2,
           draw: (c) => {
             drawEntityModel(
               c,
@@ -192,21 +319,31 @@ export class IsometricRenderer {
               state.placementDir,
               state.tickAlpha,
               state.timeSec,
-              0.58
+              0.58,
+              conn
             );
           },
-        });
+        };
+
+        if (isFloorGhost) {
+          floorCommands.push(ghostCmd);
+        } else {
+          volumeCommands.push(ghostCmd);
+        }
+      }
+
+      floorCommands.sort((a, b) => a.depth - b.depth || a.layer - b.layer);
+      for (let i = 0; i < floorCommands.length; i++) {
+        floorCommands[i].draw(ctx);
+      }
+
+      volumeCommands.sort((a, b) => a.depth - b.depth || a.layer - b.layer);
+      for (let i = 0; i < volumeCommands.length; i++) {
+        volumeCommands[i].draw(ctx);
       }
     }
 
-    // Tri croissant strict sur `depth = x + y + z`, puis `layer`
-    commands.sort((a, b) => a.depth - b.depth || a.layer - b.layer);
-
-    for (let i = 0; i < commands.length; i++) {
-      commands[i].draw(ctx);
-    }
-
-    // 6. Réticule de survol (ambre en mode pose, rouge corail en mode gomme)
+    // 6. Réticule de survol
     if (state.hoveredTile && world.isInside(state.hoveredTile.gx, state.hoveredTile.gy, 0)) {
       this.drawHoverReticle(
         ctx,
@@ -217,7 +354,7 @@ export class IsometricRenderer {
       );
     }
 
-    // 7. Feedbacks flottants (+$1) au-dessus des Collecteurs
+    // 7. Feedbacks flottants (+$1)
     for (const fb of state.feedbacks) {
       this.drawFloatingFeedback(ctx, fb);
     }
@@ -237,7 +374,6 @@ export class IsometricRenderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    // Contour sombre pour lisibilité parfaite sur fond clair ou foncé
     ctx.lineWidth = 3.5;
     ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
     ctx.lineJoin = 'round';
