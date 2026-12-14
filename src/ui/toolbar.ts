@@ -6,9 +6,6 @@ export interface ToolbarCallbacks {
   onRotate: () => void;
 }
 
-/**
- * Pilote la barre d'outils inférieure du DOM (sélection des bâtiments, outil gomme et bouton Rotation R).
- */
 export class ToolbarUI {
   private toolButtons: Map<ToolKind, HTMLButtonElement> = new Map();
   private rotateBtn: HTMLButtonElement | null;
@@ -35,8 +32,9 @@ export class ToolbarUI {
 
   public sync(activeTool: ToolKind, dir: Direction): void {
     for (const [tool, btn] of this.toolButtons.entries()) {
-      btn.classList.toggle('active', tool === activeTool);
-      btn.setAttribute('aria-pressed', String(tool === activeTool));
+      const isActive = tool === activeTool;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-pressed', String(isActive));
     }
 
     if (this.dirLabelEl) {

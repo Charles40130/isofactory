@@ -14,14 +14,14 @@ class IsoFactoryApp {
   private toolbar: ToolbarUI;
 
   private activeTool: ToolKind = 'conveyor';
-  private placementDir: Direction = 1; // 1 = Sud-Est par défaut
+  private placementDir: Direction = 1;
+
   private feedbacks: FloatingFeedback[] = [];
   private nextFeedbackId: number = 1;
 
   private lastFrameTimeMs: number = performance.now();
   private tickAccumulatorMs: number = 0;
 
-  // Éléments HUD
   private moneyEl: HTMLElement | null;
   private coordsEl: HTMLElement | null;
   private zoomEl: HTMLElement | null;
@@ -33,8 +33,7 @@ class IsoFactoryApp {
       throw new Error('Élément #game-canvas introuvable dans le DOM.');
     }
 
-    // Grille logique 6x6x3 + petite ligne de démonstration fonctionnelle dès l'ouverture
-    this.world = new GridWorld(6, 6, 3);
+    this.world = new GridWorld(6, 6, 2);
     this.world.seedStarterLine();
 
     this.camera = new Camera();
@@ -86,12 +85,9 @@ class IsoFactoryApp {
   private rotatePlacement(): void {
     this.placementDir = rotateDirectionCW(this.placementDir);
     this.toolbar.sync(this.activeTool, this.placementDir);
-
-    // Si on survole déjà un bâtiment et qu'on n'est pas en mode gomme, pratique : l'aperçu tourne immédiatement
   }
 
   private handleTileAction(gx: number, gy: number, button: number): void {
-    // Clic droit court ou outil Gomme -> suppression
     if (button === 2 || this.activeTool === 'eraser') {
       this.world.removeEntityAt(gx, gy, 0);
       return;
@@ -99,20 +95,37 @@ class IsoFactoryApp {
 
     if (button === 0) {
       this.world.placeEntity(this.activeTool, gx, gy, 0, this.placementDir);
+
+      // Ergonomie bonus : quand on vient de poser une Entrée de Tunnel (`tunnel_in`),
+      // on bascule automatiquement sur la Sortie de Tunnel (`tunnel_out`) dans la même direction !
+      if (this.activeTool === 'tunnel_in') {
+        this.setTool('tunnel_out');
+      } else if (this.activeTool === 'tunnel_out') {
+        this.setTool('tunnel_in');
+      }
     }
   }
 
   private spawnSaleFeedbacks(sales: SaleEvent[]): void {
     for (const sale of sales) {
+      const color =
+        sale.painted && sale.pressed
+          ? '#fbbf24'
+          : sale.pressed
+          ? '#c4b5fd'
+          : sale.painted
+          ? '#fda4af'
+          : '#34d399';
+
       this.feedbacks.push({
         id: `fb_${this.nextFeedbackId++}`,
         wx: sale.gx,
         wy: sale.gy,
         wz: sale.gz,
         text: `+$${sale.amount}`,
-        color: '#34d399',
+        color,
         ageSec: 0,
-        durationSec: 0.95,
+        durationSec: 1.0,
       });
     }
   }
@@ -143,7 +156,7 @@ class IsoFactoryApp {
     }
     if (this.coordsEl) {
       const h = this.input.hoveredTile;
-      this.coordsEl.textContent = h ? `(${h.gx}, ${h.gy}, z:0)` : 'Hors plateau';
+      this.coordsEl.textContent = h ? `(${h.gx}, ${h.gy})` : 'Hors plateau';
     }
     if (this.zoomEl) {
       this.zoomEl.textContent = `${Math.round(this.camera.zoom * 100)}%`;

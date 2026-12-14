@@ -7,6 +7,7 @@ import {
 } from '../core/iso.ts';
 import type {
   Direction,
+  EntityKind,
   FloatingFeedback,
   RenderCommand,
   ToolKind,
@@ -16,8 +17,16 @@ import type { GridWorld } from '../sim/world.ts';
 import type { Camera } from './camera.ts';
 import {
   type ConveyorConnections,
+  drawCrossoverFloor,
   drawCubeItem,
   drawEntityModel,
+  drawMachineTunnelFloor,
+  drawPainterArch,
+  drawPressArch,
+  drawSplitterCap,
+  drawSplitterFloor,
+  drawTunnelFloor,
+  drawTunnelHood,
 } from './entitiesView.ts';
 import {
   drawBoardDropShadow,
@@ -30,22 +39,16 @@ export interface RenderFrameState {
   hoveredTile: { gx: number; gy: number } | null;
   activeTool: ToolKind;
   placementDir: Direction;
-  /** Progression interpolée [0, 1[ entre le tick précédent et le tick suivant */
   tickAlpha: number;
-  /** Temps écoulé en secondes pour micro-animations douces */
   timeSec: number;
-  /** Feedbacks visuels flottants (ex. +$1 au-dessus des collecteurs) */
   feedbacks: FloatingFeedback[];
 }
 
 /**
- * Moteur de rendu Canvas 2D haute densité (devicePixelRatio).
- *
- * Hiérarchie de profondeur sans saut d'occlusion :
- * Pour chaque niveau vertical `z`, un tapis ou la dalle d'un collecteur constituent le **plancher** de cet étage
- * (`zFloor = z`), tandis que les cubes et les machines hautes (Distributeurs) résident dans le **volume** de cet étage.
- * En séparant par étage `z` le plancher (tapis/collecteurs) des volumes (cubes + machines hautes triés entre eux
- * par `wx + wy + wz`), un cube glissant d'un tapis `(x, y)` vers `(x+1, y)` ne passe plus jamais sous le tapis suivant !
+ * Moteur de rendu Canvas 2D haute densité.
+ * - Tout le réseau logistique évolue proprement à plat (`z = 0`) sans ponts aériens qui occultent la vue.
+ * - Les liaisons souterraines des Tunnels (`tunnel_in` -> `tunnel_out`) sont visualisées par un arc pointillé
+ *   lumineux discret sous le curseur lors de la pose ou du survol d'une bouche de tunnel !
  */
 export class IsometricRenderer {
   private canvas: HTMLCanvasElement;
@@ -86,51 +89,63 @@ export class IsometricRenderer {
   }
 
   /**
-   * Calcule les jonctions d'un tapis en `(gx, gy, gz)` avec ses 4 voisins cardinaux
-   * afin de relier les bandes roulantes et ouvrir les rails dans les virages.
+   * Indique si le voisin `neighbor` situé dans la direction relative `flowDir` déverse effectivement vers `(gx, gy)`.
    */
+  private doesNeighborOutputTowards(
+    neighborKind: EntityKind,
+    neighborDir: Direction,
+    flowDir: Direction
+  ): boolean {
+    if (
+      neighborKind === 'conveyor' ||
+      neighborKind === 'source' ||
+      neighborKind === 'painter' ||
+      neighborKind === 'press' ||
+      neighborKind === 'tunnel_out'
+    ) {
+      return neighborDir === flowDir;
+    }
+    if (neighborKind === 'crossover') {
+      return true;
+    }
+    if (neighborKind === 'splitter') {
+      // Un splitter a 3 sorties (tout sauf son entrée arrière `(neighborDir + 2) % 4`)
+      const splitterBack = ((neighborDir + 2) % 4) as Direction;
+      return flowDir !== splitterBack;
+    }
+    return false;
+  }
+
   private getConveyorConnections(
     world: GridWorld,
     gx: number,
     gy: number,
-    gz: number,
     dir: Direction
   ): ConveyorConnections {
-    // Sortie avant (dans la direction `dir`)
     const frontPos = stepInDirection(gx, gy, dir);
-    const frontEnt = world.getEntityAt(frontPos.gx, frontPos.gy, gz);
-    const hasFrontOutput =
-      frontEnt !== null &&
-      (frontEnt.kind === 'conveyor' || frontEnt.kind === 'collector');
+    const hasFrontOutput = world.getAcceptanceSlot(frontPos.gx, frontPos.gy, dir) !== null;
 
-    // Entrée arrière (voisin situé dans la direction opposée `(dir + 2) % 4` qui pointe vers `dir`)
     const backDir = ((dir + 2) % 4) as Direction;
     const backPos = stepInDirection(gx, gy, backDir);
-    const backEnt = world.getEntityAt(backPos.gx, backPos.gy, gz);
+    const backEnt = world.getEntityAt(backPos.gx, backPos.gy, 0);
     const hasBackInput =
-      backEnt !== null &&
-      (backEnt.kind === 'conveyor' || backEnt.kind === 'source') &&
-      backEnt.dir === dir;
+      backEnt !== null && this.doesNeighborOutputTowards(backEnt.kind, backEnt.dir, dir);
 
-    // Flanc gauche : situé en `(dir + 3) % 4`, doit pointer vers `(dir + 1) % 4` pour entrer chez nous
     const leftSideDir = ((dir + 3) % 4) as Direction;
     const intoFromLeftDir = ((dir + 1) % 4) as Direction;
     const leftPos = stepInDirection(gx, gy, leftSideDir);
-    const leftEnt = world.getEntityAt(leftPos.gx, leftPos.gy, gz);
+    const leftEnt = world.getEntityAt(leftPos.gx, leftPos.gy, 0);
     const hasLeftInput =
       leftEnt !== null &&
-      (leftEnt.kind === 'conveyor' || leftEnt.kind === 'source') &&
-      leftEnt.dir === intoFromLeftDir;
+      this.doesNeighborOutputTowards(leftEnt.kind, leftEnt.dir, intoFromLeftDir);
 
-    // Flanc droit : situé en `(dir + 1) % 4`, doit pointer vers `(dir + 3) % 4` pour entrer chez nous
     const rightSideDir = ((dir + 1) % 4) as Direction;
     const intoFromRightDir = ((dir + 3) % 4) as Direction;
     const rightPos = stepInDirection(gx, gy, rightSideDir);
-    const rightEnt = world.getEntityAt(rightPos.gx, rightPos.gy, gz);
+    const rightEnt = world.getEntityAt(rightPos.gx, rightPos.gy, 0);
     const hasRightInput =
       rightEnt !== null &&
-      (rightEnt.kind === 'conveyor' || rightEnt.kind === 'source') &&
-      rightEnt.dir === intoFromRightDir;
+      this.doesNeighborOutputTowards(rightEnt.kind, rightEnt.dir, intoFromRightDir);
 
     return {
       hasBackInput,
@@ -145,20 +160,17 @@ export class IsometricRenderer {
     const w = this.viewportWidth;
     const h = this.viewportHeight;
 
-    // 1. Fond d'atelier diorama
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     this.drawBackground(ctx, w, h);
 
-    // 2. Passage dans le repère Monde transformé par la caméra
     ctx.save();
     ctx.translate(camera.offsetX, camera.offsetY);
     ctx.scale(camera.zoom, camera.zoom);
 
-    // 3. Ombre portée globale sous la maquette + repères cardinaux
     drawBoardDropShadow(ctx, world.width, world.height, -BOARD_THICKNESS_Z);
     this.drawCardinalHints(ctx, world.width, world.height);
 
-    // 4. Passe de fondation : Dalles du plateau 6x6 triées par (gx + gy)
+    // 1. Fondation du plateau
     const tileCommands: RenderCommand[] = [];
     for (let gx = 0; gx < world.width; gx++) {
       for (let gy = 0; gy < world.height; gy++) {
@@ -192,156 +204,297 @@ export class IsometricRenderer {
       tileCommands[i].draw(ctx);
     }
 
-    // 5. Rendu structuré par étage Z (0 .. maxLevels - 1) :
-    //    À chaque étage `gz` :
-    //      a) Les entités "plancher" de l'étage (Tapis roulants & Collecteurs) triées par (gx + gy + gz)
-    //      b) Les volumes 3D de l'étage (Cubes en transit + Machines hautes + Fantôme) triés par (wx + wy + wz)
-    //    Ainsi :
-    //      - Un cube à l'étage `gz` glisse TOUJOURS par-dessus tous les tapis jointifs de l'étage `gz` (zéro clipping/téléportation !)
-    //      - Un futur pont à `gz = 1` sera dessiné APRÈS tous les cubes de `gz = 0`, passant proprement au-dessus d'eux !
-    for (let level = 0; level < world.maxLevels; level++) {
-      const floorCommands: RenderCommand[] = [];
-      const volumeCommands: RenderCommand[] = [];
+    // 2. Séparation Plancher Logistique (tapis, embases de machines, crossover, splitter) / Volumes 3D (cubes, arches, capots)
+    const floorCommands: RenderCommand[] = [];
+    const volumeCommands: RenderCommand[] = [];
 
-      // Entités posées à cet étage
-      for (const entity of world.entities.values()) {
-        if (entity.gz !== level) continue;
+    for (const entity of world.entities.values()) {
+      const isRecentlyActive = entity.lastActiveTick === world.tickCount;
+      const baseDepth = computeDepth(entity.gx + 0.5, entity.gy + 0.5, 0);
 
-        if (entity.kind === 'conveyor' || entity.kind === 'collector') {
-          const conn =
-            entity.kind === 'conveyor'
-              ? this.getConveyorConnections(world, entity.gx, entity.gy, entity.gz, entity.dir)
-              : undefined;
-
+      switch (entity.kind) {
+        case 'conveyor': {
+          const conn = this.getConveyorConnections(world, entity.gx, entity.gy, entity.dir);
           floorCommands.push({
-            depth: computeDepth(entity.gx + 0.5, entity.gy + 0.5, entity.gz),
+            depth: baseDepth,
             layer: 0,
-            draw: (c) => {
+            draw: (c) =>
               drawEntityModel(
                 c,
-                entity.kind,
+                'conveyor',
                 entity.gx,
                 entity.gy,
-                entity.gz,
+                0,
                 entity.dir,
                 state.tickAlpha,
                 state.timeSec,
                 1,
                 conn
-              );
-            },
+              ),
           });
-        } else {
-          // Machine haute (ex. Distributeur, et au Jalon 3 Peintre / Presse) :
-          // profondeur évaluée au centre de l'empreinte au sol `(gx + 0.5, gy + 0.5, gz)`
-          volumeCommands.push({
-            depth: computeDepth(entity.gx + 0.5, entity.gy + 0.5, entity.gz),
-            layer: 1,
-            draw: (c) => {
+          break;
+        }
+
+        case 'collector': {
+          floorCommands.push({
+            depth: baseDepth,
+            layer: 0,
+            draw: (c) =>
               drawEntityModel(
                 c,
-                entity.kind,
+                'collector',
                 entity.gx,
                 entity.gy,
-                entity.gz,
+                0,
                 entity.dir,
                 state.tickAlpha,
                 state.timeSec,
                 1
-              );
+              ),
+          });
+          break;
+        }
+
+        case 'crossover': {
+          floorCommands.push({
+            depth: baseDepth,
+            layer: 0,
+            draw: (c) =>
+              drawCrossoverFloor(c, entity.gx, entity.gy, 0, state.tickAlpha, 1),
+          });
+          break;
+        }
+
+        case 'splitter': {
+          floorCommands.push({
+            depth: baseDepth,
+            layer: 0,
+            draw: (c) =>
+              drawSplitterFloor(
+                c,
+                entity.gx,
+                entity.gy,
+                0,
+                entity.dir,
+                entity.toggleIndex,
+                1
+              ),
+          });
+          volumeCommands.push({
+            depth: baseDepth + 0.05,
+            layer: 1.5,
+            draw: (c) => drawSplitterCap(c, entity.gx, entity.gy, 0, entity.dir, 1),
+          });
+          break;
+        }
+
+        case 'tunnel_in':
+        case 'tunnel_out': {
+          const isEntry = entity.kind === 'tunnel_in';
+          const paired = isEntry
+            ? world.findPairedTunnelExit(entity.gx, entity.gy, entity.dir) !== null
+            : world.findPairedTunnelEntry(entity.gx, entity.gy, entity.dir) !== null;
+
+          floorCommands.push({
+            depth: baseDepth,
+            layer: 0,
+            draw: (c) =>
+              drawTunnelFloor(
+                c,
+                entity.gx,
+                entity.gy,
+                0,
+                entity.dir,
+                isEntry,
+                paired,
+                state.tickAlpha,
+                1
+              ),
+          });
+          volumeCommands.push({
+            depth: baseDepth + 0.12,
+            layer: 2,
+            draw: (c) =>
+              drawTunnelHood(c, entity.gx, entity.gy, 0, entity.dir, isEntry, paired, 1),
+          });
+          break;
+        }
+
+        case 'painter':
+        case 'press': {
+          const kind = entity.kind;
+          floorCommands.push({
+            depth: baseDepth,
+            layer: 0,
+            draw: (c) =>
+              drawMachineTunnelFloor(c, entity.gx, entity.gy, 0, entity.dir, state.tickAlpha, 1),
+          });
+          volumeCommands.push({
+            depth: baseDepth + 0.15,
+            layer: 2,
+            draw: (c) => {
+              if (kind === 'painter') {
+                drawPainterArch(
+                  c,
+                  entity.gx,
+                  entity.gy,
+                  0,
+                  entity.dir,
+                  isRecentlyActive,
+                  state.tickAlpha,
+                  1
+                );
+              } else {
+                drawPressArch(
+                  c,
+                  entity.gx,
+                  entity.gy,
+                  0,
+                  entity.dir,
+                  isRecentlyActive,
+                  state.tickAlpha,
+                  1
+                );
+              }
             },
           });
-        }
-      }
-
-      // Cubes évoluant à cet étage, interpolés linéairement (`lerp`) entre `prevG*` et `g*`
-      for (const item of world.items.values()) {
-        const wz = lerp(item.prevGz, item.gz, state.tickAlpha);
-        if (Math.round(wz) !== level) continue;
-
-        const wx = lerp(item.prevGx, item.gx, state.tickAlpha);
-        const wy = lerp(item.prevGy, item.gy, state.tickAlpha);
-
-        // Si le cube vient d'être éjecté d'un Distributeur ce tick, il monte en échelle sur les 25 premiers %
-        // (pendant qu'il est encore à l'intérieur de l'arche de la Source) puis conserve exactement 1.0 :
-        // sa vitesse de translation reste ainsi 100 % identique à celle du tapis suivant (aucune cassure de vitesse !)
-        let scaleFactor = item.spawnedThisTick
-          ? Math.min(1, 0.72 + state.tickAlpha * 1.12)
-          : 1;
-        let sinkOffsetZ = 0;
-
-        // Si le cube entre dans un Collecteur, il glisse à vitesse constante jusqu'au puits,
-        // puis plonge et rétrécit doucement dans la trémie sur les derniers 28 % du tick
-        const targetEntity = world.getEntityAt(item.gx, item.gy, item.gz);
-        if (targetEntity && targetEntity.kind === 'collector' && state.tickAlpha > 0.72) {
-          const absorbT = (state.tickAlpha - 0.72) / 0.28;
-          scaleFactor = 1 - absorbT * 0.65;
-          sinkOffsetZ = absorbT * 0.14;
+          break;
         }
 
-        // Si le cube sort d'une Source (ex. vers le Nord-Est ou Nord-Ouest, derrière la Source en profondeur),
-        // dès qu'il franchit la bouche (`tickAlpha > 0.28`) il est hors du corps principal et ne doit pas être masqué
-        // de façon abrupte ; en dessous de 0.28, la profondeur naturelle `(wx + wy + wz)` le laisse sous le capot !
-        volumeCommands.push({
-          depth: computeDepth(wx + 0.5, wy + 0.5, wz),
-          layer: 1,
-          draw: (c) => {
-            drawCubeItem(c, item, wx, wy, wz, scaleFactor, sinkOffsetZ);
-          },
-        });
-      }
-
-      // Aperçu fantôme (Ghost) à l'étage 0
-      if (
-        level === 0 &&
-        state.hoveredTile &&
-        world.isInside(state.hoveredTile.gx, state.hoveredTile.gy, 0) &&
-        state.activeTool !== 'eraser'
-      ) {
-        const { gx, gy } = state.hoveredTile;
-        const toolKind = state.activeTool;
-        const isFloorGhost = toolKind === 'conveyor' || toolKind === 'collector';
-        const conn =
-          toolKind === 'conveyor'
-            ? this.getConveyorConnections(world, gx, gy, 0, state.placementDir)
-            : undefined;
-
-        const ghostCmd: RenderCommand = {
-          depth: computeDepth(gx + 0.5, gy + 0.5, 0),
-          layer: 2,
-          draw: (c) => {
-            drawEntityModel(
-              c,
-              toolKind,
-              gx,
-              gy,
-              0,
-              state.placementDir,
-              state.tickAlpha,
-              state.timeSec,
-              0.58,
-              conn
-            );
-          },
-        };
-
-        if (isFloorGhost) {
-          floorCommands.push(ghostCmd);
-        } else {
-          volumeCommands.push(ghostCmd);
+        case 'source': {
+          volumeCommands.push({
+            depth: baseDepth,
+            layer: 1,
+            draw: (c) =>
+              drawEntityModel(
+                c,
+                'source',
+                entity.gx,
+                entity.gy,
+                0,
+                entity.dir,
+                state.tickAlpha,
+                state.timeSec,
+                1
+              ),
+          });
+          break;
         }
-      }
-
-      floorCommands.sort((a, b) => a.depth - b.depth || a.layer - b.layer);
-      for (let i = 0; i < floorCommands.length; i++) {
-        floorCommands[i].draw(ctx);
-      }
-
-      volumeCommands.sort((a, b) => a.depth - b.depth || a.layer - b.layer);
-      for (let i = 0; i < volumeCommands.length; i++) {
-        volumeCommands[i].draw(ctx);
       }
     }
+
+    // 3. Cubes en mouvement interpolés à 60 FPS
+    for (const item of world.items.values()) {
+      let wx = lerp(item.prevGx, item.gx, state.tickAlpha);
+      let wy = lerp(item.prevGy, item.gy, state.tickAlpha);
+      let scaleFactor = item.spawnedThisTick
+        ? Math.min(1, 0.72 + state.tickAlpha * 1.12)
+        : 1;
+      let sinkOffsetZ = 0;
+
+      const hostEntity = world.getEntityAt(item.gx, item.gy, 0);
+
+      // Plongée dans le Collecteur
+      if (hostEntity && hostEntity.kind === 'collector' && state.tickAlpha > 0.72) {
+        const absorbT = (state.tickAlpha - 0.72) / 0.28;
+        scaleFactor = 1 - absorbT * 0.65;
+        sinkOffsetZ = absorbT * 0.13;
+      }
+
+      // Plongée souterraine douce en entrant dans `tunnel_in`
+      if (hostEntity && hostEntity.kind === 'tunnel_in' && state.tickAlpha > 0.45) {
+        const diveT = (state.tickAlpha - 0.45) / 0.55;
+        sinkOffsetZ = diveT * 0.14;
+        scaleFactor = 1 - diveT * 0.35;
+      }
+
+      // Émergence souterraine douce en sortant d'un `tunnel_out`
+      if (item.emergedFromTunnelThisTick) {
+        const backDir = ((item.travelDir + 2) % 4) as Direction;
+        const behind = stepInDirection(item.gx, item.gy, backDir);
+        const startX = lerp(behind.gx, item.gx, 0.75);
+        const startY = lerp(behind.gy, item.gy, 0.75);
+        wx = lerp(startX, item.gx, state.tickAlpha);
+        wy = lerp(startY, item.gy, state.tickAlpha);
+        const riseT = Math.min(1, state.tickAlpha * 1.6);
+        sinkOffsetZ = (1 - riseT) * 0.12;
+        scaleFactor = 0.7 + riseT * 0.3;
+      }
+
+      // Si deux cubes se croisent simultanément au même tick sur un Échangeur 1×1,
+      // l'un des deux axes passe avec un imperceptible surhaussement (+0.04) pour éviter tout Z-fighting
+      const crossoverLift =
+        hostEntity && hostEntity.kind === 'crossover' && item.gz === 1
+          ? Math.sin(state.tickAlpha * Math.PI) * 0.06
+          : 0;
+
+      volumeCommands.push({
+        depth: computeDepth(wx + 0.5, wy + 0.5, crossoverLift),
+        layer: 1,
+        draw: (c) => {
+          drawCubeItem(c, item, wx, wy, crossoverLift, scaleFactor, sinkOffsetZ);
+        },
+      });
+    }
+
+    // 4. Aperçu fantôme (Ghost) sous le curseur
+    if (
+      state.hoveredTile &&
+      world.isInside(state.hoveredTile.gx, state.hoveredTile.gy, 0) &&
+      state.activeTool !== 'eraser'
+    ) {
+      const { gx, gy } = state.hoveredTile;
+      const toolKind = state.activeTool;
+      const conn =
+        toolKind === 'conveyor'
+          ? this.getConveyorConnections(world, gx, gy, state.placementDir)
+          : undefined;
+      const isPairedGhost =
+        toolKind === 'tunnel_in'
+          ? world.findPairedTunnelExit(gx, gy, state.placementDir) !== null
+          : toolKind === 'tunnel_out'
+          ? world.findPairedTunnelEntry(gx, gy, state.placementDir) !== null
+          : false;
+
+      const ghostCmd: RenderCommand = {
+        depth: computeDepth(gx + 0.5, gy + 0.5, 0) + 0.18,
+        layer: 3,
+        draw: (c) => {
+          drawEntityModel(
+            c,
+            toolKind,
+            gx,
+            gy,
+            0,
+            state.placementDir,
+            state.tickAlpha,
+            state.timeSec,
+            0.58,
+            conn,
+            isPairedGhost
+          );
+        },
+      };
+
+      if (toolKind === 'conveyor' || toolKind === 'collector' || toolKind === 'crossover') {
+        floorCommands.push(ghostCmd);
+      } else {
+        volumeCommands.push(ghostCmd);
+      }
+    }
+
+    floorCommands.sort((a, b) => a.depth - b.depth || a.layer - b.layer);
+    for (let i = 0; i < floorCommands.length; i++) {
+      floorCommands[i].draw(ctx);
+    }
+
+    volumeCommands.sort((a, b) => a.depth - b.depth || a.layer - b.layer);
+    for (let i = 0; i < volumeCommands.length; i++) {
+      volumeCommands[i].draw(ctx);
+    }
+
+    // 5. Indicateur de liaison souterraine en pointillés (uniquement au survol d'un tunnel ou lors de la pose d'un tunnel)
+    this.drawTunnelUndergroundLinks(ctx, world, state);
 
     // 6. Réticule de survol
     if (state.hoveredTile && world.isInside(state.hoveredTile.gx, state.hoveredTile.gy, 0)) {
@@ -354,12 +507,80 @@ export class IsometricRenderer {
       );
     }
 
-    // 7. Feedbacks flottants (+$1)
+    // 7. Feedbacks flottants (+$1, +$2, +$6...)
     for (const fb of state.feedbacks) {
       this.drawFloatingFeedback(ctx, fb);
     }
 
     ctx.restore();
+  }
+
+  /**
+   * Trace un discret conduit pointillé cyan/orange entre une entrée et une sortie de tunnel appairées
+   * lorsque le joueur survole un tunnel ou a sélectionné l'outil Tunnel !
+   */
+  private drawTunnelUndergroundLinks(
+    ctx: CanvasRenderingContext2D,
+    world: GridWorld,
+    state: RenderFrameState
+  ): void {
+    const isTunnelTool =
+      state.activeTool === 'tunnel_in' || state.activeTool === 'tunnel_out';
+    const hoveredEnt = state.hoveredTile
+      ? world.getEntityAt(state.hoveredTile.gx, state.hoveredTile.gy, 0)
+      : null;
+    const isHoveringTunnel =
+      hoveredEnt !== null &&
+      (hoveredEnt.kind === 'tunnel_in' || hoveredEnt.kind === 'tunnel_out');
+
+    if (!isTunnelTool && !isHoveringTunnel) return;
+
+    const drawLink = (x0: number, y0: number, x1: number, y1: number, active: boolean) => {
+      const p0 = project(x0 + 0.5, y0 + 0.5, 0.22);
+      const p1 = project(x1 + 0.5, y1 + 0.5, 0.22);
+
+      ctx.save();
+      ctx.strokeStyle = active ? 'rgba(52, 211, 153, 0.85)' : 'rgba(56, 189, 248, 0.5)';
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash([6, 5]);
+      ctx.lineDashOffset = -state.timeSec * 28;
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(p1.x, p1.y);
+      ctx.stroke();
+
+      for (const p of [p0, p1]) {
+        ctx.setLineDash([]);
+        ctx.fillStyle = active ? '#34d399' : '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    };
+
+    // Liens existants sur la carte
+    for (const ent of world.entities.values()) {
+      if (ent.kind !== 'tunnel_in') continue;
+      const exit = world.findPairedTunnelExit(ent.gx, ent.gy, ent.dir);
+      if (exit) {
+        const isHighlighted =
+          hoveredEnt?.id === ent.id || hoveredEnt?.id === exit.id;
+        drawLink(ent.gx, ent.gy, exit.gx, exit.gy, isHighlighted);
+      }
+    }
+
+    // Aperçu en temps réel si l'outil actif est `tunnel_in` ou `tunnel_out` au-dessus d'une case !
+    if (state.hoveredTile && isTunnelTool) {
+      const { gx, gy } = state.hoveredTile;
+      if (state.activeTool === 'tunnel_in') {
+        const exit = world.findPairedTunnelExit(gx, gy, state.placementDir);
+        if (exit) drawLink(gx, gy, exit.gx, exit.gy, true);
+      } else if (state.activeTool === 'tunnel_out') {
+        const entry = world.findPairedTunnelEntry(gx, gy, state.placementDir);
+        if (entry) drawLink(entry.gx, entry.gy, gx, gy, true);
+      }
+    }
   }
 
   private drawFloatingFeedback(ctx: CanvasRenderingContext2D, fb: FloatingFeedback): void {
@@ -482,7 +703,7 @@ export class IsometricRenderer {
     timeSec: number
   ): void {
     const hoverFloatZ = 0.025 + Math.sin(timeSec * 4.5) * 0.012;
-    const pulseAlpha = 0.72 + Math.sin(timeSec * 4.5) * 0.18;
+    const pulseAlpha = 0.75 + Math.sin(timeSec * 4.5) * 0.18;
 
     const p0 = project(gx, gy, hoverFloatZ);
     const p1 = project(gx + 1, gy, hoverFloatZ);
@@ -495,7 +716,7 @@ export class IsometricRenderer {
     fillAndStrokePolygon(
       ctx,
       [p0, p1, p2, p3],
-      hexToRgba(fillHex, 0.13),
+      hexToRgba(fillHex, 0.14),
       hexToRgba(strokeHex, pulseAlpha),
       2.2
     );

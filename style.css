@@ -1,6 +1,6 @@
 :root {
   --bg-dark: #0b101a;
-  --panel-bg: rgba(15, 23, 42, 0.82);
+  --panel-bg: rgba(15, 23, 42, 0.84);
   --panel-border: rgba(148, 163, 184, 0.22);
   --text-main: #f1f5f9;
   --text-muted: #94a3b8;
@@ -39,7 +39,6 @@ body,
   cursor: crosshair;
 }
 
-/* Barre supérieure flottante */
 .hud-topbar {
   position: fixed;
   top: 16px;
@@ -91,9 +90,9 @@ body,
 .badge-milestone {
   font-size: 11px;
   font-weight: 600;
-  color: #34d399;
-  background: rgba(16, 185, 129, 0.14);
-  border: 1px solid rgba(16, 185, 129, 0.3);
+  color: #5eead4;
+  background: rgba(20, 184, 166, 0.14);
+  border: 1px solid rgba(45, 212, 191, 0.32);
   padding: 2px 8px;
   border-radius: 999px;
 }
@@ -118,7 +117,7 @@ body,
   color: #6ee7b7 !important;
   font-size: 14px;
   font-weight: 800;
-  min-width: 48px !important;
+  min-width: 52px !important;
 }
 
 .pill-label {
@@ -129,7 +128,7 @@ body,
 .hud-pill strong {
   font-variant-numeric: tabular-nums;
   color: var(--text-main);
-  min-width: 78px;
+  min-width: 72px;
   text-align: right;
 }
 
@@ -164,13 +163,15 @@ body,
 /* Barre d'outils inférieure */
 .toolbar-dock {
   position: fixed;
-  bottom: 18px;
+  bottom: 16px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
+  gap: 7px;
+  padding: 8px 11px;
+  max-width: calc(100vw - 24px);
+  overflow-x: auto;
   background: var(--panel-bg);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
@@ -183,7 +184,7 @@ body,
 .toolbar-tools {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .toolbar-divider {
@@ -191,6 +192,7 @@ body,
   height: 34px;
   background: rgba(148, 163, 184, 0.2);
   margin: 0 2px;
+  flex-shrink: 0;
 }
 
 .tool-btn,
@@ -199,8 +201,8 @@ body,
   appearance: none;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 13px;
+  gap: 8px;
+  padding: 7px 10px;
   border-radius: 11px;
   border: 1px solid rgba(148, 163, 184, 0.16);
   background: rgba(30, 41, 59, 0.6);
@@ -208,6 +210,7 @@ body,
   font-family: inherit;
   cursor: pointer;
   text-align: left;
+  flex-shrink: 0;
   transition: all 0.15s ease;
 }
 
@@ -232,18 +235,18 @@ body,
 
 .tool-key {
   position: absolute;
-  top: 4px;
-  right: 6px;
-  font-size: 10px;
+  top: 3px;
+  right: 5px;
+  font-size: 9.5px;
   font-weight: 700;
   color: var(--text-muted);
   opacity: 0.75;
 }
 
 .tool-swatch {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
   flex-shrink: 0;
   box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.35);
 }
@@ -255,6 +258,34 @@ body,
 .swatch-conveyor {
   background: linear-gradient(135deg, #94a3b8 0%, #475569 55%, #1e293b 100%);
   border: 1px solid #38bdf8;
+}
+
+.swatch-splitter {
+  background: linear-gradient(135deg, #5eead4 0%, #0d9488 58%, #115e59 100%);
+  border: 1px solid #fde047;
+}
+
+.swatch-crossover {
+  background: linear-gradient(135deg, #fde68a 0%, #f59e0b 45%, #334155 100%);
+  border: 1px solid #fbbf24;
+}
+
+.swatch-tunnel-in {
+  background: linear-gradient(180deg, #fdba74 0%, #ea580c 58%, #1e293b 100%);
+  border: 1px solid #fb923c;
+}
+
+.swatch-tunnel-out {
+  background: linear-gradient(180deg, #1e293b 0%, #0284c7 52%, #7dd3fc 100%);
+  border: 1px solid #38bdf8;
+}
+
+.swatch-painter {
+  background: linear-gradient(135deg, #fda4af 0%, #f43f5e 55%, #9f1239 100%);
+}
+
+.swatch-press {
+  background: linear-gradient(135deg, #c4b5fd 0%, #7c3aed 55%, #4c1d95 100%);
 }
 
 .swatch-collector {
@@ -270,17 +301,17 @@ body,
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding-right: 6px;
+  padding-right: 5px;
 }
 
 .tool-info strong {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
   line-height: 1.2;
 }
 
 .tool-info small {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -296,7 +327,7 @@ body,
 }
 
 .rotate-icon {
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 700;
   color: var(--accent-cyan);
   line-height: 1;
@@ -304,24 +335,20 @@ body,
 
 .rotate-btn kbd {
   display: inline-block;
-  padding: 1px 5px;
+  padding: 1px 4px;
   font-family: inherit;
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
   color: #e0f2fe;
   background: rgba(14, 165, 233, 0.28);
   border: 1px solid rgba(56, 189, 248, 0.45);
   border-radius: 4px;
-  margin-left: 3px;
+  margin-left: 2px;
 }
 
-@media (max-width: 860px) {
+@media (max-width: 900px) {
   .hud-topbar {
     flex-direction: column;
     align-items: stretch;
-  }
-  .toolbar-dock {
-    max-width: calc(100vw - 20px);
-    overflow-x: auto;
   }
 }

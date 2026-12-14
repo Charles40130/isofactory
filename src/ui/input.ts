@@ -4,7 +4,6 @@ import type { Camera } from '../render/camera.ts';
 import type { ToolKind } from '../core/types.ts';
 
 export interface InputCallbacks {
-  /** Action sur une tuile (clic gauche = pose/gomme, clic droit court = suppression) */
   onTileAction?: (gx: number, gy: number, button: number) => void;
   onRotate?: () => void;
   onSelectToolShortcut?: (tool: ToolKind) => void;
@@ -13,12 +12,9 @@ export interface InputCallbacks {
 
 /**
  * Gestionnaire d'entrées souris & clavier :
- * - Clic gauche (court ou glissé sur les cases) : pose l'outil actif (peinture de tapis fluide !)
- * - Clic droit glissé (> 5 px) ou Clic molette glissé : panoramique caméra
- * - Clic droit court (< 5 px) sur une case : supprime immédiatement le bâtiment sous le curseur
- * - Molette : zoom centré sur le curseur
- * - Touche `R` : pivote l'orientation de pose (`0 -> 1 -> 2 -> 3`)
- * - Touches `1-4` : sélection rapide d'outil
+ * - Picking isométrique au niveau `z = 0` (`unproject`)
+ * - Touches `1-9` : sélection directe des machines et blocs logistiques
+ * - `R` : rotation 90°
  */
 export class InputController {
   private canvas: HTMLCanvasElement;
@@ -98,15 +94,12 @@ export class InputController {
       this.isPanning = false;
       this.lastPaintedTileKey = null;
 
-      // Clic molette (1) ou Espace + Clic gauche : panoramique immédiat
       if (e.button === 1 || (e.button === 0 && this.spacePressed)) {
         this.isPanning = true;
         this.canvas.style.cursor = 'grabbing';
         return;
       }
 
-      // Clic gauche sur le plateau : pose immédiate (et peinture continue si on glisse sur d'autres cases)
-      // Si clic gauche HORS du plateau : permet aussi de glisser pour déplacer la caméra !
       if (e.button === 0 && this.hoveredTile) {
         this.tryPaintCurrentTile(0);
       }
@@ -120,7 +113,6 @@ export class InputController {
         const dy = pos.y - this.lastScreenY;
         const totalDist = Math.hypot(pos.x - this.startScreenX, pos.y - this.startScreenY);
 
-        // Panoramique au clic droit glissé, clic molette, ou clic gauche démarré hors du plateau
         const wantsPan =
           this.activeButton === 1 ||
           this.activeButton === 2 ||
@@ -144,7 +136,6 @@ export class InputController {
         this.lastScreenY = pos.y;
         this.updateHover(pos.x, pos.y);
 
-        // Peinture continue de tapis / gomme au clic gauche maintenu
         if (this.activeButton === 0 && this.lastPaintedTileKey !== null) {
           this.tryPaintCurrentTile(0);
         }
@@ -168,7 +159,6 @@ export class InputController {
 
       this.updateHover(pos.x, pos.y);
 
-      // Clic droit court (sans glisser la caméra) -> supprime le bâtiment sur la case
       if (!wasPanning && button === 2 && this.hoveredTile) {
         this.callbacks.onTileAction?.(this.hoveredTile.gx, this.hoveredTile.gy, 2);
       }
@@ -204,8 +194,20 @@ export class InputController {
       } else if (e.key === '2') {
         this.callbacks.onSelectToolShortcut?.('conveyor');
       } else if (e.key === '3') {
+        this.callbacks.onSelectToolShortcut?.('splitter');
+      } else if (e.key === '4') {
+        this.callbacks.onSelectToolShortcut?.('crossover');
+      } else if (e.key === '5') {
+        this.callbacks.onSelectToolShortcut?.('tunnel_in');
+      } else if (e.key === '6') {
+        this.callbacks.onSelectToolShortcut?.('tunnel_out');
+      } else if (e.key === '7') {
+        this.callbacks.onSelectToolShortcut?.('painter');
+      } else if (e.key === '8') {
+        this.callbacks.onSelectToolShortcut?.('press');
+      } else if (e.key === '9') {
         this.callbacks.onSelectToolShortcut?.('collector');
-      } else if (e.key === '4' || e.key === 'Delete' || e.key === 'Backspace') {
+      } else if (e.key === '0' || e.key === 'Delete' || e.key === 'Backspace') {
         this.callbacks.onSelectToolShortcut?.('eraser');
       } else if (e.key === 'c' || e.key === 'C' || e.key === 'Home') {
         this.callbacks.onResetCamera?.();

@@ -16,7 +16,7 @@
           <span class="brand-cube" aria-hidden="true"></span>
           <div class="brand-text">
             <strong>IsoFactory</strong>
-            <span class="badge-milestone">Simulation Active</span>
+            <span class="badge-milestone">Logistique &amp; Transformations</span>
           </div>
         </div>
 
@@ -46,12 +46,12 @@
       <!-- Barre d'outils de construction en bas de l'écran -->
       <nav class="toolbar-dock" aria-label="Barre d'outils de construction">
         <div class="toolbar-tools">
-          <button class="tool-btn" type="button" data-tool="source" title="Distributeur — Génère un cube ($1) tous les 2 ticks (Touche 1)">
+          <button class="tool-btn" type="button" data-tool="source" title="Distributeur — Génère un cube ($1) (Touche 1)">
             <span class="tool-key">1</span>
             <span class="tool-swatch swatch-source"></span>
             <span class="tool-info">
-              <strong>Distributeur</strong>
-              <small>Source ($1)</small>
+              <strong>Source</strong>
+              <small>Cube $1</small>
             </span>
           </button>
 
@@ -59,13 +59,71 @@
             <span class="tool-key">2</span>
             <span class="tool-swatch swatch-conveyor"></span>
             <span class="tool-info">
-              <strong>Tapis roulant</strong>
+              <strong>Tapis</strong>
               <small>Transport</small>
             </span>
           </button>
 
-          <button class="tool-btn" type="button" data-tool="collector" title="Collecteur — Vend les cubes entrants et crédite le portefeuille (Touche 3)">
+          <button class="tool-btn" type="button" data-tool="splitter" title="Répartiteur — Divise un flux en alternance vers toutes les sorties branchées (Touche 3)">
             <span class="tool-key">3</span>
+            <span class="tool-swatch swatch-splitter"></span>
+            <span class="tool-info">
+              <strong>Répartiteur</strong>
+              <small>Split 1→3</small>
+            </span>
+          </button>
+
+          <button class="tool-btn" type="button" data-tool="crossover" title="Échangeur 1×1 — Croise deux lignes perpendiculaires à plat sans mélanger les flux (Touche 4)">
+            <span class="tool-key">4</span>
+            <span class="tool-swatch swatch-crossover"></span>
+            <span class="tool-info">
+              <strong>Échangeur</strong>
+              <small>Croisé 1×1</small>
+            </span>
+          </button>
+
+          <button class="tool-btn" type="button" data-tool="tunnel_in" title="Tunnel (Entrée) — Fait plonger les cubes sous le plateau jusqu'à 4 cases (Touche 5)">
+            <span class="tool-key">5</span>
+            <span class="tool-swatch swatch-tunnel-in"></span>
+            <span class="tool-info">
+              <strong>Tunnel ↓</strong>
+              <small>Entrée</small>
+            </span>
+          </button>
+
+          <button class="tool-btn" type="button" data-tool="tunnel_out" title="Tunnel (Sortie) — Fait ressortir les cubes d'un tunnel aligné (Touche 6)">
+            <span class="tool-key">6</span>
+            <span class="tool-swatch swatch-tunnel-out"></span>
+            <span class="tool-info">
+              <strong>Tunnel ↑</strong>
+              <small>Sortie</small>
+            </span>
+          </button>
+
+          <div class="toolbar-divider"></div>
+
+          <button class="tool-btn" type="button" data-tool="painter" title="Peintre — Colore le cube et double sa valeur ×2 (Touche 7)">
+            <span class="tool-key">7</span>
+            <span class="tool-swatch swatch-painter"></span>
+            <span class="tool-info">
+              <strong>Peintre</strong>
+              <small>Valeur ×2</small>
+            </span>
+          </button>
+
+          <button class="tool-btn" type="button" data-tool="press" title="Presse / Polisseuse — Façonne un lingot et triple sa valeur ×3 (Touche 8)">
+            <span class="tool-key">8</span>
+            <span class="tool-swatch swatch-press"></span>
+            <span class="tool-info">
+              <strong>Presse</strong>
+              <small>Valeur ×3</small>
+            </span>
+          </button>
+
+          <div class="toolbar-divider"></div>
+
+          <button class="tool-btn" type="button" data-tool="collector" title="Collecteur — Vend les cubes entrants (Touche 9)">
+            <span class="tool-key">9</span>
             <span class="tool-swatch swatch-collector"></span>
             <span class="tool-info">
               <strong>Collecteur</strong>
@@ -73,14 +131,12 @@
             </span>
           </button>
 
-          <div class="toolbar-divider"></div>
-
-          <button class="tool-btn tool-btn-danger" type="button" data-tool="eraser" title="Gomme — Supprime un bâtiment (Touche 4 ou Clic droit)">
-            <span class="tool-key">4</span>
+          <button class="tool-btn tool-btn-danger" type="button" data-tool="eraser" title="Gomme — Supprime un bâtiment (Touche 0 ou Clic droit)">
+            <span class="tool-key">0</span>
             <span class="tool-swatch swatch-eraser"></span>
             <span class="tool-info">
               <strong>Gomme</strong>
-              <small>Supprimer</small>
+              <small>Suppr.</small>
             </span>
           </button>
         </div>
